@@ -52,10 +52,10 @@ from org.telegram.messenger import AndroidUtilities
 
 __id__ = "chat_streaks"
 __name__ = "Огонёк"
-__description__ = "Серии общения (Chat Streaks) в личных чатах"
+__description__ = "Серии общения (Chat Streaks) в личных чатах: маркеры в чате + общее хранилище через бота"
 __author__ = "@PinguinePlugin"
 __icon__ = "ikonki857/3"
-__version__ = "1.0.4"
+__version__ = "1.0.5"
 __min_version__ = "11.9.0"
 
 # ───────────────────────────── Константы ─────────────────────────────
@@ -104,6 +104,8 @@ ANIM_FACTORS = [0.7, 1.0, 1.4]         # скорость анимации за�
 UPDATE_URL = "https://raw.githubusercontent.com/Penguin20k/Fire_Bot/main/update.json"
 
 CHANGELOG = (
+    "1.0.5\n"
+    "• Проверка обновлений при входе в Telegram: если вышла новая версия, сразу предлагается обновить (можно пропустить версию или выключить в настройках)\n\n"
     "1.0.4\n"
     "• Исправлено: служебные сообщения бота теперь удаляются из чата (менялась сигнатура удаления)\n"
     "• Исправлено: поиск бота по имени у тех, у кого его ещё нет в кэше клиента\n\n"
@@ -2411,9 +2413,12 @@ class ChatStreaksPlugin(BasePlugin):
         self._start_reconcile()
         self._install_observer()
         self.sync.start()
+        self._unloaded = False
+        self._auto_update_check()
         safe_log("loaded")
 
     def on_plugin_unload(self):
+        self._unloaded = True
         try:
             self.sync.stop()
         except Exception:
@@ -2482,6 +2487,10 @@ class ChatStreaksPlugin(BasePlugin):
             Selector(key="anim_speed", text="Скорость анимации", default=1,
                      items=["Быстро", "Обычно", "Медленно"]),
             Switch(key="haptic", text="Вибрация при зажжении", default=True),
+
+            Header(text="Обновления"),
+            Switch(key="auto_update", text="Предлагать обновление при входе", default=True,
+                   subtext="При запуске Telegram плагин проверяет, нет ли новой версии"),
 
             Header(text="Напоминания"),
             Switch(key="warn_end", text="Предупреждать об угрозе серии", default=True,
@@ -2760,7 +2769,7 @@ class ChatStreaksPlugin(BasePlugin):
             safe_log("open_url: " + traceback.format_exc())
 
     # --- окно обновления в стиле плагина ---
-    def _update_sheet(self, emoji, title, text, notes=None, primary=None, on_primary=None):
+    def _update_sheet(self, emoji, title, text, notes=None, primary=None, on_primary=None, on_skip=None):
         """Шторка вместо системного белого диалога. on_primary(sh, button) вызывается по нажатию главной кнопки."""
         ctx = self._activity()
         if ctx is None:
@@ -2789,6 +2798,8 @@ class ChatStreaksPlugin(BasePlugin):
             holder.append(sheet_button(ctx, body, primary, 0xFF000000,
                                        lambda: on_primary(sh, holder[0]), filled=True))
         sheet_button(ctx, body, "Позже" if primary else "ОК", sub, lambda: sh.close())
+        if on_skip:
+            sheet_button(ctx, body, "Пропустить версию", sub, lambda: (sh.close(), on_skip()))
         sh.show()
 
     _updating = False
@@ -2926,13 +2937,41 @@ class ChatStreaksPlugin(BasePlugin):
             BulletinHelper.show_info("Открываю ссылку на скачивание")
             self._open_url(link)
 
-    def _check_updates(self):
+    def _skip_version(self, ver):
+        try:
+            self.set_setting("skip_ver", ver)
+        except Exception:
+            safe_log("skip_version: " + traceback.format_exc())
+        BulletinHelper.show_info("Версия %s больше не будет предлагаться" % ver)
+
+    def _auto_update_check(self):
+        """При запуске клиента: подождать, пока появится экран, и тихо проверить обновления."""
+        if not self.get_setting("auto_update", True):
+            return
+        h = Handler(Looper.getMainLooper())
+
+        def attempt(n):
+            if self._unloaded:
+                return
+            if self._activity() is None and n < 6:
+                h.postDelayed(_Run(lambda: attempt(n + 1)), 2500)
+                return
+            if self._activity() is not None:
+                self._check_updates(silent=True)
+
+        h.postDelayed(_Run(lambda: attempt(0)), 4000)
+
+    def _check_updates(self, silent=False):
+        """silent=True — проверка при входе: молчит, если обновлений нет или сеть недоступна."""
         url = UPDATE_URL.strip()
         if not url:
+            if silent:
+                return
             self._update_sheet("ℹ️", "Обновления", "Источник обновлений не настроен.\n"
                                "Впиши адрес update.json в константу UPDATE_URL в начале файла.")
             return
-        BulletinHelper.show_info("Проверяю обновления…")
+        if not silent:
+            BulletinHelper.show_info("Проверяю обновления…")
 
         def work():
             try:
@@ -2944,22 +2983,26 @@ class ChatStreaksPlugin(BasePlugin):
                 notes = str(data.get("changes", "")) or "—"
                 link = str(data.get("url", ""))
                 if parse_version(ver) > parse_version(__version__):
+                    if silent and str(self.get_setting("skip_ver", "") or "") == ver:
+                        return                              # эту версию пользователь пропустил
                     title = "Доступна версия %s" % ver
                     sub = "У вас установлена %s" % __version__
                     if link:
                         run_on_ui_thread(lambda: self._update_sheet(
                             "🆕", title, sub, notes, "Обновить",
-                            lambda sh, btn: self._start_update_download(sh, btn, link, ver)))
+                            lambda sh, btn: self._start_update_download(sh, btn, link, ver),
+                            on_skip=(lambda: self._skip_version(ver)) if silent else None))
                     else:
                         run_on_ui_thread(lambda: self._update_sheet("🆕", title, sub, notes))
-                else:
+                elif not silent:
                     run_on_ui_thread(lambda: self._update_sheet(
                         "✅", "Всё свежее",
                         "Скачано самое новое обновление — версия %s" % __version__))
             except Exception as ex:
                 err = str(ex)[:120]
                 safe_log("update check: " + traceback.format_exc())
-                run_on_ui_thread(lambda: BulletinHelper.show_error("Не удалось проверить: " + err))
+                if not silent:
+                    run_on_ui_thread(lambda: BulletinHelper.show_error("Не удалось проверить: " + err))
 
         threading.Thread(target=work, daemon=True).start()
 
