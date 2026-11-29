@@ -53,7 +53,7 @@ from org.telegram.messenger import AndroidUtilities
 __id__ = "chat_streaks"
 __name__ = "Огонёк"
 __description__ = "Серии общения (Chat Streaks) в личных чатах: маркеры в чате + общее хранилище через бота"
-__author__ = "@PinguinePlugin"
+__author__ = "@chat_streaks"
 __version__ = "1.0.1"
 __min_version__ = "11.9.0"
 
@@ -94,9 +94,12 @@ ANIM_FACTORS = [0.7, 1.0, 1.4]         # скорость анимации за�
 # Адрес JSON с данными о новой версии для пункта «Обновления».
 # Формат ответа: {"version": "1.2.0", "changes": "что нового", "url": "ссылка на скачивание"}
 # Пока пусто — проверка обновлений сообщит, что источник не настроен.
-UPDATE_URL = "https://raw.githubusercontent.com/Penguin20k/Fire_Bot/main/update.json""
+UPDATE_URL = "https://raw.githubusercontent.com/Penguin20k/Fire_Bot/main/update.json"
 
 CHANGELOG = (
+    "1.0.1\n"
+    "• Обновление в стиле плагина: окно с кнопкой «Обновить» вместо системного диалога\n"
+    "• Новая версия скачивается сама и приходит файлом в «Избранное» — остаётся нажать на него\n\n"
     "1.0.0\n"
     "• Первый выпуск"
 )
@@ -2686,32 +2689,126 @@ class ChatStreaksPlugin(BasePlugin):
         except Exception:
             safe_log("open_url: " + traceback.format_exc())
 
+    # --- окно обновления в стиле плагина ---
+    def _update_sheet(self, emoji, title, text, notes=None, primary=None, on_primary=None):
+        """Шторка вместо системного белого диалога. on_primary(sh, button) вызывается по нажатию главной кнопки."""
+        ctx = self._activity()
+        if ctx is None:
+            return
+        txt, sub = ui_colors()
+        sh = Sheet(ctx, Handler(Looper.getMainLooper()))
+        body = sh.body
+        big = make_tv(ctx, emoji, 46, txt)
+        big.setGravity(Gravity.CENTER)
+        body.addView(big, LinearLayout.LayoutParams(-1, -2))
+        t1 = make_tv(ctx, title, 22, txt, True)
+        t1.setGravity(Gravity.CENTER)
+        lp1 = LinearLayout.LayoutParams(-1, -2)
+        lp1.setMargins(0, dp(6), 0, 0)
+        body.addView(t1, lp1)
+        t2 = make_tv(ctx, text, 14, sub)
+        t2.setGravity(Gravity.CENTER)
+        lp2 = LinearLayout.LayoutParams(-1, -2)
+        lp2.setMargins(0, dp(6), 0, dp(4))
+        body.addView(t2, lp2)
+        if notes:
+            c = card(ctx, body, 8)
+            c.addView(make_tv(ctx, notes, 13, txt))
+        holder = []
+        if primary and on_primary:
+            holder.append(sheet_button(ctx, body, primary, 0xFF000000,
+                                       lambda: on_primary(sh, holder[0]), filled=True))
+        sheet_button(ctx, body, "Позже" if primary else "ОК", sub, lambda: sh.close())
+        sh.show()
+
+    _updating = False
+
+    def _start_update_download(self, sh, btn, link, ver):
+        if self._updating:
+            return
+        self._updating = True
+        btn.setText("Загружаю…")
+
+        def work():
+            path, err = None, None
+            try:
+                import urllib.request
+                from org.telegram.messenger import ApplicationLoader
+                d = os.path.join(str(ApplicationLoader.applicationContext.getCacheDir().getAbsolutePath()),
+                                 "chat_streaks_update")
+                os.makedirs(d, exist_ok=True)
+                path = os.path.join(d, "chat_streaks_%s.plugin" % ver)
+                req = urllib.request.Request(link, headers={"User-Agent": "chat-streaks"})
+                with urllib.request.urlopen(req, timeout=25) as r:
+                    data = r.read()
+                if len(data) < 2000 or b"__id__" not in data:
+                    raise ValueError("по ссылке лежит не файл плагина")
+                with open(path, "wb") as f:
+                    f.write(data)
+            except Exception as ex:
+                err = str(ex)[:120]
+                safe_log("update download: " + traceback.format_exc())
+
+            def fin():
+                self._updating = False
+                if err:
+                    btn.setText("Обновить")
+                    BulletinHelper.show_error("Не удалось скачать: " + err)
+                else:
+                    sh.close()
+                    self._deliver_update(path, ver, link)
+            run_on_ui_thread(fin)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _deliver_update(self, path, ver, link):
+        """Файл плагина отправляется в «Избранное»: нажатие на него открывает штатное окно установки exteraGram."""
+        try:
+            from client_utils import send_document
+            acc = self.current_account()
+            uid = int(find_class("org.telegram.messenger.UserConfig").getInstance(acc).getClientUserId())
+            send_document(uid, path, caption="🔥 Огонёк %s — нажми на файл, чтобы обновить" % ver)
+            BulletinHelper.show_success("Файл в «Избранном» — нажми на него")
+
+            def open_saved():
+                try:
+                    args = jclass("android.os.Bundle")()
+                    args.putLong("user_id", uid)
+                    get_last_fragment().presentFragment(find_class("org.telegram.ui.ChatActivity")(args))
+                except Exception:
+                    safe_log("open saved: " + traceback.format_exc())
+            Handler(Looper.getMainLooper()).postDelayed(_Run(open_saved), 600)
+        except Exception:
+            safe_log("deliver update: " + traceback.format_exc())
+            BulletinHelper.show_info("Открываю ссылку на скачивание")
+            self._open_url(link)
+
     def _check_updates(self):
         url = UPDATE_URL.strip()
         if not url:
-            self._info_dialog(
-                "Обновления",
-                "Источник обновлений пока не настроен.\n\n"
-                "Плагин распространяется файлом: новую версию нужно установить вручную. "
-                "Когда появится адрес, его нужно прописать в константе UPDATE_URL в начале файла.")
+            self._update_sheet("ℹ️", "Обновления", "Источник обновлений не настроен.\n"
+                               "Впиши адрес update.json в константу UPDATE_URL в начале файла.")
             return
         BulletinHelper.show_info("Проверяю обновления…")
 
         def work():
             try:
                 import urllib.request
-                with urllib.request.urlopen(url, timeout=8) as r:
+                req = urllib.request.Request(url, headers={"User-Agent": "chat-streaks"})
+                with urllib.request.urlopen(req, timeout=8) as r:
                     data = json.loads(r.read().decode("utf-8"))
                 ver = str(data.get("version", ""))
                 notes = str(data.get("changes", "")) or "—"
                 link = str(data.get("url", ""))
                 if parse_version(ver) > parse_version(__version__):
-                    text = "Доступна версия %s (у вас %s)\n\n%s" % (ver, __version__, notes)
+                    title = "Доступна версия %s" % ver
+                    sub = "У вас установлена %s" % __version__
                     if link:
-                        run_on_ui_thread(lambda: self._info_dialog(
-                            "Обновления", text, "Скачать", lambda: self._open_url(link)))
+                        run_on_ui_thread(lambda: self._update_sheet(
+                            "🆕", title, sub, notes, "Обновить",
+                            lambda sh, btn: self._start_update_download(sh, btn, link, ver)))
                     else:
-                        run_on_ui_thread(lambda: self._info_dialog("Обновления", text))
+                        run_on_ui_thread(lambda: self._update_sheet("🆕", title, sub, notes))
                 else:
                     run_on_ui_thread(lambda: BulletinHelper.show_success("У вас последняя версия"))
             except Exception as ex:
