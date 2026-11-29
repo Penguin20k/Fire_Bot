@@ -55,7 +55,7 @@ __name__ = "ChatStreaks"
 __description__ = "Серии общения (Chat Streaks) в личных чатах"
 __author__ = "@PinguinePlugin"
 __icon__ = "ikonki857/3"
-__version__ = "1.0.5"
+__version__ = "1.0.6"
 __category__ = ["fun", "appearance"]
 __min_version__ = "11.9.0"
 
