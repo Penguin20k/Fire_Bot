@@ -52,7 +52,7 @@ from org.telegram.messenger import AndroidUtilities
 
 __id__ = "chat_streaks"
 __name__ = "Огонёк"
-__description__ = "Серии общения (Chat Streaks) в личных чатах: маркеры в чате + общее хранилище через бота"
+__description__ = "Серии общения (Chat Streaks) в личных чатах"
 __author__ = "@PinguinePlugin"
 __icon__ = "ikonki857/3"
 __version__ = "1.0.4"
