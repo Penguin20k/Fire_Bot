@@ -94,7 +94,7 @@ ANIM_FACTORS = [0.7, 1.0, 1.4]         # скорость анимации за�
 # Адрес JSON с данными о новой версии для пункта «Обновления».
 # Формат ответа: {"version": "1.2.0", "changes": "что нового", "url": "ссылка на скачивание"}
 # Пока пусто — проверка обновлений сообщит, что источник не настроен.
-UPDATE_URL = ""
+UPDATE_URL = "https://raw.githubusercontent.com/Penguin20k/Fire_Bot/main/update.json""
 
 CHANGELOG = (
     "1.0.0\n"
