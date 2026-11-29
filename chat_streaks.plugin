@@ -51,10 +51,10 @@ from android.widget import Switch as AndroidSwitch
 from org.telegram.messenger import AndroidUtilities
 
 __id__ = "chat_streaks"
-__name__ = "Огонёк"
-__description__ = "Серии общения (Chat Streaks) в личных чатах: маркеры в чате + общее хранилище через бота"
+__name__ = "ChatStreaks"
+__description__ = "Серии общения (Chat Streaks) в личных чатах"
 __author__ = "@PinguinePlugin"
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 __min_version__ = "11.9.0"
 
 # ───────────────────────────── Константы ─────────────────────────────
@@ -83,6 +83,12 @@ SHARED_FIELDS = ("name", "streak", "best", "created", "last_day", "color")
 # золотой — с 1-го дня, синий — с BLUE_FROM-го, фиолетовый — с LEGEND_FROM-го.
 BLUE_FROM = 7
 LEGEND_FROM = 30
+# Редкие скины за длинные серии: малиновый, изумрудный, радужный (переливается).
+RUBY_FROM = 100
+EMERALD_FROM = 500
+RAINBOW_FROM = 1000
+# Уровни, у которых виджет мягко пульсирует
+PULSE_LEVELS = ("legend", "ruby", "emerald", "rainbow")
 
 # Размеры виджета в шапке: иконка, текст, подпись, высота (dp)
 SIZES = [dict(icon=18, text=15, cap=10, h=30),
@@ -97,9 +103,12 @@ ANIM_FACTORS = [0.7, 1.0, 1.4]         # скорость анимации за�
 UPDATE_URL = "https://raw.githubusercontent.com/Penguin20k/Fire_Bot/main/update.json"
 
 CHANGELOG = (
+    "1.0.2\n"
+    "• Новые скины за длинные серии: малиновый — со 100-го дня, изумрудный — с 500-го, радужный (переливается) — с 1000-го\n"
+    "• Если обновлений нет, плагин пишет, что скачано самое новое\n\n"
     "1.0.1\n"
     "• Обновление в стиле плагина: окно с кнопкой «Обновить» вместо системного диалога\n"
-    "• Новая версия скачивается сама и приходит файлом в «Избранное» — остаётся нажать на него\n\n"
+    "• Новая версия скачивается с процентами и сразу открывает штатное окно установки exteraGram\n\n"
     "1.0.0\n"
     "• Первый выпуск"
 )
@@ -115,10 +124,12 @@ LEVELS = {
                    bg=0x3300B0FF, stroke=0xCC18FFFF),
     "legend": dict(hue=272, sat=1.15, alpha=1.0,  fg_d=0xFFE040FB, fg_l=0xFFAD1457,
                    bg=0x40C2185B, stroke=0xCCE040FB),
-    "pink":   dict(hue=305, sat=1.1,  alpha=1.0,  fg_d=0xFFFF80AB, fg_l=0xFFC2185B,
+    "ruby":   dict(hue=305, sat=1.1,  alpha=1.0,  fg_d=0xFFFF80AB, fg_l=0xFFC2185B,
                    bg=0x40FF4081, stroke=0xCCFF80AB),
-    "green":  dict(hue=100, sat=1.1,  alpha=1.0,  fg_d=0xFF69F0AE, fg_l=0xFF2E7D32,
+    "emerald": dict(hue=100, sat=1.1,  alpha=1.0,  fg_d=0xFF69F0AE, fg_l=0xFF2E7D32,
                    bg=0x3300E676, stroke=0xCC69F0AE),
+    "rainbow": dict(hue=330, sat=1.2,  alpha=1.0,  fg_d=0xFFFFFFFF, fg_l=0xFF6A1B9A,
+                   bg=0x40FFFFFF, stroke=0xCCFFFFFF),
 }
 
 
@@ -427,15 +438,22 @@ def page_header(ctx, parent, title, on_back, txt):
     return head
 
 
+SKIN_STEPS = (
+    (BLUE_FROM, "🔵 Синий огонёк"),
+    (LEGEND_FROM, "🟣 Фиолетовый огонёк"),
+    (RUBY_FROM, "🌹 Малиновый огонёк"),
+    (EMERALD_FROM, "💚 Изумрудный огонёк"),
+    (RAINBOW_FROM, "🌈 Радужный огонёк"),
+)
+
+
 def next_skin_hint(streak):
     """Подсказка: когда откроется следующий скин огонька."""
-    if streak < BLUE_FROM:
-        n = BLUE_FROM - streak
-        return "🔵 Синий огонёк откроется через %d %s" % (n, plural_days(n))
-    if streak < LEGEND_FROM:
-        n = LEGEND_FROM - streak
-        return "🟣 Фиолетовый огонёк откроется через %d %s" % (n, plural_days(n))
-    return "🟣 Открыт самый яркий огонёк"
+    for need, name in SKIN_STEPS:
+        if streak < need:
+            n = need - streak
+            return "%s откроется через %d %s" % (name, n, plural_days(n))
+    return "🌈 Открыты все скины — у тебя самый яркий огонёк"
 
 
 def make_request_delegate(fn):
@@ -1161,6 +1179,12 @@ class StreakEngine:
         one_side = bool(rec["me_ts"]) != bool(rec["peer_ts"])
         if not done and one_side:
             return "wait"
+        if rec["streak"] >= RAINBOW_FROM:
+            return "rainbow"
+        if rec["streak"] >= EMERALD_FROM:
+            return "emerald"
+        if rec["streak"] >= RUBY_FROM:
+            return "ruby"
         if rec["streak"] >= LEGEND_FROM:
             return "legend"
         if rec["streak"] >= BLUE_FROM:
@@ -1442,8 +1466,8 @@ class FlameWidget:
         self._paint(L)
         self.level = level
         # Лёгкая пульсация только для «легендарного» уровня
-        if level == "legend" and glow and opts.get("pulse", True):
-            self.start_pulse("legend", L["stroke"])
+        if level in PULSE_LEVELS and glow and opts.get("pulse", True):
+            self.start_pulse(level, L["stroke"])
         else:
             self.stop_pulse()
 
@@ -1483,8 +1507,30 @@ class FlameWidget:
         anim.start()
         self.pulse = anim
         self.pulse_key = key
+        if key == "rainbow":                      # оттенок плавно ходит по кругу
+            hue_anim = ValueAnimator.ofFloat(jarray(jfloat)([0.0, 360.0]))
+            hue_anim.setDuration(5000)
+            hue_anim.setRepeatCount(ValueAnimator.INFINITE)
+            hue_anim.setInterpolator(jclass("android.view.animation.LinearInterpolator")())
+            last = [-1]
+
+            def hue_tick(h):
+                step = int(h) // 6                # перерисовываем фильтр раз в 6°, а не каждый кадр
+                if step != last[0]:
+                    last[0] = step
+                    self.icon.setColorFilter(flame_filter(float(step * 6), 1.25))
+
+            hue_anim.addUpdateListener(_AnimUpdate(hue_tick))
+            hue_anim.start()
+            self.rainbow = hue_anim
 
     def stop_pulse(self):
+        if getattr(self, "rainbow", None) is not None:
+            try:
+                self.rainbow.cancel()
+            except Exception:
+                pass
+            self.rainbow = None
         if self.pulse is not None:
             try:
                 self.pulse.cancel()
@@ -2616,10 +2662,11 @@ class ChatStreaksPlugin(BasePlugin):
                 "Серии общения в личных чатах, как в TikTok: огонёк горит, пока вы оба хотя бы "
                 "раз в сутки пишете друг другу.\n\n"
                 "Скины открываются сами: золотой — с первого дня, синий — с %d-го, "
-                "фиолетовый — с %d-го.\n\n"
+                "фиолетовый — с %d-го, малиновый — со %d-го, изумрудный — с %d-го, "
+                "радужный (переливается) — с %d-го.\n\n"
                 "Приглашение и принятие передаются сообщениями с маркером. Общие данные "
                 "(серия, рекорд, название) хранятся на устройстве и в боте, обмен с ботом "
-                "идёт скрыто — без сообщений в чате." % (BLUE_FROM, LEGEND_FROM),
+                "идёт скрыто — без сообщений в чате." % (BLUE_FROM, LEGEND_FROM, RUBY_FROM, EMERALD_FROM, RAINBOW_FROM),
                 14, txt))
             c3 = card(ctx, body)
             c3.addView(make_tv(ctx, "Серий в хранилище: %d (активных: %d)" % (total, active), 13, sub))
@@ -2739,8 +2786,21 @@ class ChatStreaksPlugin(BasePlugin):
                 os.makedirs(d, exist_ok=True)
                 path = os.path.join(d, "chat_streaks_%s.plugin" % ver)
                 req = urllib.request.Request(link, headers={"User-Agent": "chat-streaks"})
+                chunks, got, last = [], 0, -1
                 with urllib.request.urlopen(req, timeout=25) as r:
-                    data = r.read()
+                    total = int(r.headers.get("Content-Length") or 0)
+                    while True:
+                        chunk = r.read(16384)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        got += len(chunk)
+                        if total > 0:
+                            pct = int(got * 100 / total)
+                            if pct != last:
+                                last = pct
+                                run_on_ui_thread(lambda p=pct: btn.setText("Загружаю… %d%%" % p))
+                data = b"".join(chunks)
                 if len(data) < 2000 or b"__id__" not in data:
                     raise ValueError("по ссылке лежит не файл плагина")
                 with open(path, "wb") as f:
@@ -2762,7 +2822,16 @@ class ChatStreaksPlugin(BasePlugin):
         threading.Thread(target=work, daemon=True).start()
 
     def _deliver_update(self, path, ver, link):
-        """Файл плагина отправляется в «Избранное»: нажатие на него открывает штатное окно установки exteraGram."""
+        """Открывает штатное окно установки exteraGram (как у любого .plugin).
+        Если вызов не сработал — запасной путь: файл уходит в «Избранное», по нажатию на него откроется то же окно."""
+        try:
+            frag = get_last_fragment()
+            ctrl = find_class("com.exteragram.messenger.plugins.PluginsController").getInstance()
+            ctrl.showInstallDialog(frag, path, True)
+            safe_log("install dialog opened for " + path)
+            return
+        except Exception:
+            safe_log("showInstallDialog: " + traceback.format_exc())
         try:
             from client_utils import send_document
             acc = self.current_account()
@@ -2810,7 +2879,9 @@ class ChatStreaksPlugin(BasePlugin):
                     else:
                         run_on_ui_thread(lambda: self._update_sheet("🆕", title, sub, notes))
                 else:
-                    run_on_ui_thread(lambda: BulletinHelper.show_success("У вас последняя версия"))
+                    run_on_ui_thread(lambda: self._update_sheet(
+                        "✅", "Всё свежее",
+                        "Скачано самое новое обновление — версия %s" % __version__))
             except Exception as ex:
                 err = str(ex)[:120]
                 safe_log("update check: " + traceback.format_exc())
