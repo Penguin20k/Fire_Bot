@@ -51,11 +51,11 @@ from android.widget import Switch as AndroidSwitch
 from org.telegram.messenger import AndroidUtilities
 
 __id__ = "chat_streaks"
-__name__ = "ChatStreaks"
-__description__ = "Серии общения (Chat Streaks) в личных чатах"
+__name__ = "Огонёк"
+__description__ = "Серии общения (Chat Streaks) в личных чатах: маркеры в чате + общее хранилище через бота"
 __author__ = "@PinguinePlugin"
-__version__ = "1.0.3"
 __icon__ = "ikonki857/3"
+__version__ = "1.0.4"
 __min_version__ = "11.9.0"
 
 # ───────────────────────────── Константы ─────────────────────────────
@@ -104,6 +104,11 @@ ANIM_FACTORS = [0.7, 1.0, 1.4]         # скорость анимации за�
 UPDATE_URL = "https://raw.githubusercontent.com/Penguin20k/Fire_Bot/main/update.json"
 
 CHANGELOG = (
+    "1.0.4\n"
+    "• Исправлено: служебные сообщения бота теперь удаляются из чата (менялась сигнатура удаления)\n"
+    "• Исправлено: поиск бота по имени у тех, у кого его ещё нет в кэше клиента\n\n"
+    "1.0.3\n"
+    "• Обновление: надёжнее открывается штатное окно установки, при сбое показывается причина\n\n"
     "1.0.2\n"
     "• Новые скины за длинные серии: малиновый — со 100-го дня, изумрудный — с 500-го, радужный (переливается) — с 1000-го\n"
     "• Если обновлений нет, плагин пишет, что скачано самое новое\n\n"
@@ -324,6 +329,19 @@ class _AnimUpdate(dynamic_proxy(ValueAnimator.AnimatorUpdateListener)):
             self.fn(float(anim.getAnimatedValue()))
         except Exception:
             pass
+
+
+class _UCallback(dynamic_proxy(jclass("org.telegram.messenger.Utilities$Callback"))):
+    """org.telegram.messenger.Utilities.Callback — именно его ждёт UserNameResolver.resolve."""
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+
+    def run(self, v):
+        try:
+            self.fn(v)
+        except Exception:
+            safe_log(traceback.format_exc())
 
 
 class _Consumer(dynamic_proxy(jclass("java.util.function.Consumer"))):
@@ -892,7 +910,7 @@ class BotSync(StreakSyncProvider):
                 cb(int(obj.id))
                 return
             mc.getUserNameResolver().resolve(
-                name, _Consumer(lambda uid: run_on_ui_thread(
+                name, _UCallback(lambda uid: run_on_ui_thread(
                     lambda: cb(int(uid) if uid else None))))
         except Exception:
             safe_log("resolve_bot: " + traceback.format_exc())
@@ -2555,9 +2573,13 @@ class ChatStreaksPlugin(BasePlugin):
             return res
 
         # Сигнатура deleteMessages отличается между версиями клиента — пробуем несколько.
+        # (list, randoms, encChat, dialogId, topicId, forAll, mode[, cacheOnly]) — актуальная;
+        # forAll=False: сообщение удаляется только у нас, у бота остаётся.
         attempts = [
+            ("deleteMessages/7", lambda: mc.deleteMessages(lst(), None, None, did, 0, False, 0)),
+            ("deleteMessages/8", lambda: mc.deleteMessages(lst(), None, None, did, 0, False, 0, False)),
+            ("deleteMessages/10", lambda: mc.deleteMessages(lst(), None, None, did, False, 0, False, 0, None, 0)),
             ("deleteMessages/6", lambda: mc.deleteMessages(lst(), None, None, did, False, 0)),
-            ("deleteMessages/7", lambda: mc.deleteMessages(lst(), None, None, did, False, 0, False)),
         ]
         for name, fn in attempts:
             try:
@@ -2817,22 +2839,73 @@ class ChatStreaksPlugin(BasePlugin):
                     BulletinHelper.show_error("Не удалось скачать: " + err)
                 else:
                     sh.close()
-                    self._deliver_update(path, ver, link)
+                    Handler(Looper.getMainLooper()).postDelayed(
+                        _Run(lambda: self._deliver_update(path, ver, link)), 350)
             run_on_ui_thread(fin)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _deliver_update(self, path, ver, link):
-        """Открывает штатное окно установки exteraGram (как у любого .plugin).
-        Если вызов не сработал — запасной путь: файл уходит в «Избранное», по нажатию на него откроется то же окно."""
+    def _open_install_dialog(self, path):
+        """Штатное окно установки exteraGram. Возвращает None при успехе или текст ошибки."""
+        errors = []
         try:
             frag = get_last_fragment()
             ctrl = find_class("com.exteragram.messenger.plugins.PluginsController").getInstance()
+        except Exception as ex:
+            return "контроллер: " + str(ex)[:100]
+        # 1. прямой вызов
+        try:
             ctrl.showInstallDialog(frag, path, True)
+            return None
+        except Exception as ex:
+            errors.append("прямой: " + str(ex)[:100])
+            safe_log("showInstallDialog direct: " + traceback.format_exc())
+        # 2. рефлексия: перебираем все перегрузки с таким именем
+        try:
+            Obj = jclass("java.lang.Object")
+            Bool = jclass("java.lang.Boolean")
+            methods = list(ctrl.getClass().getMethods()) + list(ctrl.getClass().getDeclaredMethods())
+            seen = []
+            for m in methods:
+                if str(m.getName()) != "showInstallDialog":
+                    continue
+                types = [str(t.getSimpleName()) for t in m.getParameterTypes()]
+                if types in seen:
+                    continue
+                seen.append(types)
+                safe_log("showInstallDialog overload: %s" % types)
+                try:
+                    m.setAccessible(True)
+                    args = []
+                    for t in types:
+                        if t == "String":
+                            args.append(path)
+                        elif t in ("boolean", "Boolean"):
+                            args.append(Bool.TRUE)
+                        elif t == "File":
+                            args.append(jclass("java.io.File")(path))
+                        else:
+                            args.append(frag)
+                    m.invoke(ctrl, jarray(Obj)(args))
+                    return None
+                except Exception as ex:
+                    errors.append("%s: %s" % (",".join(types), str(ex)[:80]))
+                    safe_log("overload failed: " + traceback.format_exc())
+            if not seen:
+                errors.append("метод showInstallDialog не найден")
+        except Exception as ex:
+            errors.append("рефлексия: " + str(ex)[:100])
+            safe_log("showInstallDialog reflect: " + traceback.format_exc())
+        return " | ".join(errors)[:260]
+
+    def _deliver_update(self, path, ver, link):
+        """Открывает штатное окно установки exteraGram (как у любого .plugin).
+        Если не вышло — показывает причину и отправляет файл в «Избранное»: нажатие на него откроет то же окно."""
+        err = self._open_install_dialog(path)
+        if err is None:
             safe_log("install dialog opened for " + path)
             return
-        except Exception:
-            safe_log("showInstallDialog: " + traceback.format_exc())
+        BulletinHelper.show_error("Окно установки не открылось: " + err)
         try:
             from client_utils import send_document
             acc = self.current_account()
