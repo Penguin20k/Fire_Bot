@@ -1,5 +1,5 @@
 {
-  "version": "1.0.4",
-  "changes": "• Полноценая версия, с работающим вроде стабильно огоньком",
+  "version": "1.0.5",
+  "changes": "• Автоматическая проверка и предложение на обновление",
   "url": "https://raw.githubusercontent.com/Penguin20k/Fire_Bot/main/chat_streaks.plugin"
 }
