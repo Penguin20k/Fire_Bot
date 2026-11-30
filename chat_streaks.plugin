@@ -54,7 +54,7 @@ ACCEPT_TEXT = "✅ Огонёк принят! " + ACCEPT_TAG
 DEFAULT_NAME = "Наш огонёк"
 
 
-BOT_USERNAME = "idbwjdkdnsbjx_bot"
+BOT_USERNAME = "chatstreakbot"
 BOT_ID = 0
 PROTO = "SB1"
 
