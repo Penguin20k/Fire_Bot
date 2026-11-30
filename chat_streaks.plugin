@@ -1,20 +1,4 @@
 # -*- coding: utf-8 -*-
-"""
-Огонёк (Chat Streaks) — плагин для exteraGram / AyuGram.
-
-Механика «огонька» как в TikTok для личных чатов, без внешнего бота:
-  * приглашение и принятие передаются маркерами в обычных сообщениях;
-  * серии считаются и хранятся локально (JSON-файл);
-  * виджет внутри плашки с именем собеседника, шторка управления, анимация зажжения.
-
-Архитектура (всё в одном файле, но слои разделены):
-  StreakSyncProvider / LocalOnlySync — точка расширения под синхронизацию через бота
-  StreakStorage                      — хранение данных (JSON, атомарная запись)
-  StreakEngine                       — чистая логика подсчёта серий (без UI)
-  Sheet                              — нижняя шторка (свайп вниз / тап мимо / «Назад»)
-  FlameWidget / Att                  — UI, привязанный к конкретному ChatActivity
-  ChatStreaksPlugin                  — хуки, меню, настройки, наблюдатель сообщений
-"""
 import json
 import math
 import os
@@ -51,15 +35,13 @@ from android.widget import Switch as AndroidSwitch
 from org.telegram.messenger import AndroidUtilities
 
 __id__ = "chat_streaks"
-__name__ = "ChatStreaks"
-__description__ = "Серии общения (Chat Streaks) в личных чатах"
+__name__ = "Огонёк"
+__description__ = "Серии общения (Chat Streaks) в личных чатах: маркеры в чате + общее хранилище через бота"
 __author__ = "@PinguinePlugin"
 __icon__ = "ikonki857/3"
 __version__ = "1.0.6"
-__category__ = ["fun", "appearance"]
-__min_version__ = "11.9.0"
+__min_version__ = "12.10.6"
 
-# ───────────────────────────── Константы ─────────────────────────────
 
 INVITE_TAG = "[StreakInvite:v1]"
 ACCEPT_TAG = "[StreakAccept:v1]"
@@ -71,40 +53,37 @@ ACCEPT_TEXT = "✅ Огонёк принят! " + ACCEPT_TAG
 
 DEFAULT_NAME = "Наш огонёк"
 
-# ── Бот-хранилище ──
-# Бот хранит общие для обоих собеседников данные огонька: серию, рекорд, название, цвет.
-# Протокол и пример сервера — в файлах BOT_PROTOCOL.md и streak_bot.py.
-# Пока BOT_USERNAME пуст, плагин работает полностью локально (как раньше).
-BOT_USERNAME = "idbwjdkdnsbjx_bot"        # username бота без @, например "streak_storage_bot"
-BOT_ID = 0               # числовой id бота (необязательно: ускоряет подключение)
-PROTO = "SB1"            # префикс служебных сообщений плагин ↔ бот
-# Поля, которые общие у двух собеседников и уходят в бота. Остальное хранится только на устройстве.
+
+BOT_USERNAME = "idbwjdkdnsbjx_bot"
+BOT_ID = 0
+PROTO = "SB1"
+
 SHARED_FIELDS = ("name", "streak", "best", "created", "last_day", "color")
 
-# Скины огонька открываются сами по длине серии, выбрать вручную нельзя:
-# золотой — с 1-го дня, синий — с BLUE_FROM-го, фиолетовый — с LEGEND_FROM-го.
+
 BLUE_FROM = 7
 LEGEND_FROM = 30
-# Редкие скины за длинные серии: малиновый, изумрудный, радужный (переливается).
+
 RUBY_FROM = 100
 EMERALD_FROM = 500
 RAINBOW_FROM = 1000
-# Уровни, у которых виджет мягко пульсирует
+
 PULSE_LEVELS = ("legend", "ruby", "emerald", "rainbow")
 
-# Размеры виджета в шапке: иконка, текст, подпись, высота (dp)
+
 SIZES = [dict(icon=18, text=15, cap=10, h=30),
          dict(icon=22, text=18, cap=11, h=34),
          dict(icon=26, text=21, cap=12, h=38)]
-EDGE_DP = [14, 26, 40]                 # отступ виджета от правого края плашки
-ANIM_FACTORS = [0.7, 1.0, 1.4]         # скорость анимации зажжения
+EDGE_DP = [14, 26, 40]
+ANIM_FACTORS = [0.7, 1.0, 1.4]
 
-# Адрес JSON с данными о новой версии для пункта «Обновления».
-# Формат ответа: {"version": "1.2.0", "changes": "что нового", "url": "ссылка на скачивание"}
-# Пока пусто — проверка обновлений сообщит, что источник не настроен.
+
 UPDATE_URL = "https://raw.githubusercontent.com/Penguin20k/Fire_Bot/main/update.json"
 
 CHANGELOG = (
+    "1.0.6\n"
+    "• Минимальная версия клиента — 12.10.6\n"
+    "• Убраны подсказки в настройках и под огоньком, очищен код от комментариев\n\n"
     "1.0.5\n"
     "• Проверка обновлений при входе в Telegram: если вышла новая версия, сразу предлагается обновить (можно пропустить версию или выключить в настройках)\n\n"
     "1.0.4\n"
@@ -122,8 +101,7 @@ CHANGELOG = (
     "• Первый выпуск"
 )
 
-# Параметры визуальных уровней виджета.
-# hue — поворот оттенка эмодзи 🔥 (оранжевый → синий / фиолетово-малиновый)
+
 LEVELS = {
     "wait":   dict(hue=0,   sat=0.55, alpha=0.78, fg_d=0xFFFFA040, fg_l=0xFFE65100,
                    bg=0x33FF9800, stroke=0x66FF9800),
@@ -142,20 +120,17 @@ LEVELS = {
 }
 
 
-# ───────────────────────────── Утилиты ─────────────────────────────
-
 def dp(v):
     return int(AndroidUtilities.density * v + 0.5)
 
 
 def col(v):
-    """Python-int цвета 0xAARRGGBB -> знаковый Java int."""
     v &= 0xFFFFFFFF
     return v - (1 << 32) if v & 0x80000000 else v
 
 
 def safe_log(msg):
-    # Многострочные трейсбеки склеиваем в одну строку, иначе лог показывает только первую
+
     try:
         log("[Streaks] " + str(msg).replace("\n", " ¶ "))
     except Exception:
@@ -166,12 +141,10 @@ _System = jclass("java.lang.System")
 
 
 def fid(obj):
-    """Стабильный идентификатор Java-объекта (id() у Python-обёрток ненадёжен)."""
     return int(_System.identityHashCode(obj))
 
 
 def guarded(fn):
-    """Декоратор: ни одно исключение не должно ронять клиент."""
     def wrapper(*a, **kw):
         try:
             return fn(*a, **kw)
@@ -219,7 +192,6 @@ def parse_version(s):
 
 
 class _Run(dynamic_proxy(Runnable)):
-    """Обёртка python-функции в Runnable."""
     def __init__(self, fn):
         super().__init__()
         self.fn = fn
@@ -257,7 +229,6 @@ class _Touch(dynamic_proxy(View.OnTouchListener)):
 
 
 class _PreDraw(dynamic_proxy(jclass("android.view.ViewTreeObserver$OnPreDrawListener"))):
-    """Вызывается перед каждой отрисовкой кадра — позиция виджета синхронна без задержек."""
     def __init__(self, fn):
         super().__init__()
         self.fn = fn
@@ -277,8 +248,8 @@ class _Key(dynamic_proxy(jclass("android.content.DialogInterface$OnKeyListener")
 
     def onKey(self, d, key_code, event):
         try:
-            if int(key_code) == 4:                      # KEYCODE_BACK
-                if int(event.getAction()) == 1:         # ACTION_UP
+            if int(key_code) == 4:
+                if int(event.getAction()) == 1:
                     self.on_back()
                 return True
         except Exception:
@@ -335,7 +306,6 @@ class _AnimUpdate(dynamic_proxy(ValueAnimator.AnimatorUpdateListener)):
 
 
 class _UCallback(dynamic_proxy(jclass("org.telegram.messenger.Utilities$Callback"))):
-    """org.telegram.messenger.Utilities.Callback — именно его ждёт UserNameResolver.resolve."""
     def __init__(self, fn):
         super().__init__()
         self.fn = fn
@@ -379,7 +349,6 @@ def make_tv(ctx, text, size, color, bold=False):
 
 
 def sheet_button(ctx, parent, text, color, fn, filled=False):
-    """Кнопка для шторки. filled — золотая заливка с чёрным текстом."""
     b = make_tv(ctx, text, 15, 0xFF000000 if filled else color, True)
     b.setGravity(Gravity.CENTER)
     b.setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -392,16 +361,11 @@ def sheet_button(ctx, parent, text, color, fn, filled=False):
 
 
 def ui_colors():
-    """(основной текст, второстепенный текст) в цветах текущей темы."""
     return (theme_color("key_dialogTextBlack", 0xFFFFFFFF, 0xFF000000),
             theme_color("key_dialogTextGray2", 0xFF9E9E9E, 0xFF757575))
 
 
 def menu_row(ctx, parent, icon, title, subtitle, fn, txt, sub, tint=0xFFFFB300, chevron=True):
-    """
-    Карточка-пункт меню: цветная плитка с эмодзи, заголовок, подпись, стрелка «›».
-    fn=None — просто информационная карточка без нажатия.
-    """
     row = LinearLayout(ctx)
     row.setOrientation(LinearLayout.HORIZONTAL)
     row.setGravity(Gravity.CENTER_VERTICAL)
@@ -435,7 +399,6 @@ def menu_row(ctx, parent, icon, title, subtitle, fn, txt, sub, tint=0xFFFFB300, 
 
 
 def card(ctx, parent, top=10):
-    """Скруглённая карточка-контейнер (вертикальная). Возвращает LinearLayout для содержимого."""
     c = LinearLayout(ctx)
     c.setOrientation(LinearLayout.VERTICAL)
     c.setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -447,7 +410,6 @@ def card(ctx, parent, top=10):
 
 
 def page_header(ctx, parent, title, on_back, txt):
-    """Шапка внутренней страницы шторки: стрелка назад + заголовок."""
     head = LinearLayout(ctx)
     head.setOrientation(LinearLayout.HORIZONTAL)
     head.setGravity(Gravity.CENTER_VERTICAL)
@@ -460,26 +422,7 @@ def page_header(ctx, parent, title, on_back, txt):
     return head
 
 
-SKIN_STEPS = (
-    (BLUE_FROM, "🔵 Синий огонёк"),
-    (LEGEND_FROM, "🟣 Фиолетовый огонёк"),
-    (RUBY_FROM, "🌹 Малиновый огонёк"),
-    (EMERALD_FROM, "💚 Изумрудный огонёк"),
-    (RAINBOW_FROM, "🌈 Радужный огонёк"),
-)
-
-
-def next_skin_hint(streak):
-    """Подсказка: когда откроется следующий скин огонька."""
-    for need, name in SKIN_STEPS:
-        if streak < need:
-            n = need - streak
-            return "%s откроется через %d %s" % (name, n, plural_days(n))
-    return "🌈 Открыты все скины — у тебя самый яркий огонёк"
-
-
 def make_request_delegate(fn):
-    """Обёртка python-функции в org.telegram.tgnet.RequestDelegate. fn(err) — err=None при успехе."""
     RD = jclass("org.telegram.tgnet.RequestDelegate")
 
     class _RD(dynamic_proxy(RD)):
@@ -498,8 +441,6 @@ def make_request_delegate(fn):
 
     return _RD(fn)
 
-
-# ── Рендер эмодзи 🔥 в Bitmap (чтобы можно было перекрашивать ColorMatrix) ──
 
 _flame_cache = {}
 
@@ -521,7 +462,6 @@ def flame_bitmap(px):
 
 
 def flame_filter(hue_deg, sat):
-    """Цветовой фильтр: поворот оттенка + насыщенность."""
     a = math.radians(hue_deg)
     c, s = math.cos(a), math.sin(a)
     lr, lg, lb = 0.213, 0.715, 0.072
@@ -539,11 +479,10 @@ def flame_filter(hue_deg, sat):
 
 
 def gear_bitmap(px, color):
-    """Плоская шестерёнка заданного цвета (8 зубцов и отверстие)."""
     bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
     c = Canvas(bmp)
     p = Paint(Paint.ANTI_ALIAS_FLAG)
-    p.setColor(jint(col(color)))      # без jint Chaquopy выбирает setColor(long) и падает
+    p.setColor(jint(col(color)))
     cx = cy = px / 2.0
     body_r = px * 0.31
     tw = px * 0.17
@@ -562,32 +501,22 @@ def gear_bitmap(px, color):
     return bmp
 
 
-# ───────────────────── Синхронизация (точка расширения) ─────────────────────
-
 class StreakSyncProvider:
-    """
-    Интерфейс синхронизации. Хранилище вызывает его методы при каждом изменении серии,
-    так что локальная логика ничего не знает о том, куда уходят данные.
-    """
-    def before_save(self, rec):         # перед сохранением (можно поправить rec, например rev)
+    def before_save(self, rec):
         pass
 
-    def on_changed(self, rec):          # после сохранения серии
+    def on_changed(self, rec):
         pass
 
-    def on_deleted(self, key, rec=None):  # после удаления серии (rec — то, что было удалено)
+    def on_deleted(self, key, rec=None):
         pass
 
 
 class LocalOnlySync(StreakSyncProvider):
-    """Заглушка: всё остаётся локально."""
     pass
 
 
-# ───────────────────────────── Хранилище ─────────────────────────────
-
 class StreakStorage:
-    """Хранение серий в JSON-файле. Ключ записи — 'account:dialog_id'."""
 
     def __init__(self, path, sync=None):
         self.path = path
@@ -613,7 +542,7 @@ class StreakStorage:
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.data, f, ensure_ascii=False)
-            os.replace(tmp, self.path)  # атомарная замена
+            os.replace(tmp, self.path)
         except Exception:
             safe_log("save failed: " + traceback.format_exc())
 
@@ -621,7 +550,6 @@ class StreakStorage:
         return self.data.get(self.make_key(account, dialog_id))
 
     def put(self, rec, silent=False):
-        """silent=True — сохранить без отправки в синхронизацию (так применяются данные от бота)."""
         if not silent:
             try:
                 self.sync.before_save(rec)
@@ -647,29 +575,12 @@ class StreakStorage:
                     safe_log("on_deleted: " + traceback.format_exc())
 
 
-# ───────────────────────────── Бот-хранилище (клиентская часть) ─────────────────────────────
-
 class BotSync(StreakSyncProvider):
-    """
-    Синхронизация общих данных огонька через Telegram-бота — «без следа».
-
-    плагин → бот: инлайн-запрос (messages.getInlineBotResults). В чате с ботом ничего не появляется.
-        Если инлайн недоступен (в @BotFather не включён /setinline или вызов не сработал), плагин
-        на 10 минут переходит на запасной путь — обычное сообщение «SB1 {json}», которое бот
-        удаляет сразу после обработки.
-    бот → плагин: служебные сообщения «SB1 {json}». Плагин применяет их и сразу удаляет из чата.
-
-    Что делает этот класс:
-      * подключение (согласие пользователя → hello → welcome от бота);
-      * очередь отправки (по одному запросу в ~1.5 с, правки одной серии схлопываются);
-      * применение входящих sync к локальному хранилищу;
-      * разрешение конфликтов: побеждает запись с большим (rev, ts, содержимое).
-    """
     SEND_INTERVAL_MS = 1500
     MAX_QUEUE = 200
-    INLINE_MAX = 250            # лимит длины инлайн-запроса в Telegram — 256 символов
-    INLINE_FAILS = 3            # столько неудач подряд — и 10 минут идём запасным путём
-    BUSY_TIMEOUT = 25           # секунд ждём ответа на один запрос
+    INLINE_MAX = 250
+    INLINE_FAILS = 3
+    BUSY_TIMEOUT = 25
 
     def __init__(self, plugin, meta_path):
         self.p = plugin
@@ -679,18 +590,18 @@ class BotSync(StreakSyncProvider):
         self.tick_run = _Run(self._tick)
         self.running = False
         self.n = 0
-        self.queue = {}                 # key -> {"account", "peer"}; порядок вставки = порядок отправки
-        self.busy = False               # сейчас ждём ответа на отправку
+        self.queue = {}
+        self.busy = False
         self.busy_ts = 0.0
-        self.inline_fails = {}          # account -> подряд неудачных инлайн-запросов
-        self.inline_until = {}          # account -> время, до которого инлайн отключён
+        self.inline_fails = {}
+        self.inline_until = {}
         self.last_error = ""
-        self._pulled = set()            # аккаунты, для которых в этой сессии уже сделан hello
-        self._not_bot = set()           # (account, dialog_id), которые точно не бот
+        self._pulled = set()
+        self._not_bot = set()
         self.meta = {"accounts": {}}
         self.load_meta()
 
-    # --- служебное ---
+
     def attach(self, storage):
         self.storage = storage
         storage.sync = self
@@ -730,9 +641,8 @@ class BotSync(StreakSyncProvider):
         d["ts"] = int(rec.get("_ts", 0))
         return d
 
-    # --- состояние для меню ---
+
     def status_info(self, account):
-        """(эмодзи, заголовок, подпись, цвет плитки) для карточки статуса."""
         name = BOT_USERNAME.strip().lstrip("@")
         if not name:
             return ("⚙️", "Бот не настроен", "Плагин работает только на этом устройстве", 0xFF9E9E9E)
@@ -748,7 +658,7 @@ class BotSync(StreakSyncProvider):
     def short_status(self, account):
         return self.status_info(account)[1]
 
-    # --- жизненный цикл ---
+
     def start(self):
         self.running = True
         if self.storage is not None:
@@ -765,9 +675,8 @@ class BotSync(StreakSyncProvider):
         except Exception:
             pass
 
-    # --- хуки хранилища ---
+
     def before_save(self, rec):
-        """Если изменились общие поля — поднимаем ревизию и помечаем запись «к отправке»."""
         if rec.get("state") != "active":
             return
         sig = self.signature(rec)
@@ -781,7 +690,7 @@ class BotSync(StreakSyncProvider):
         if self.enabled() and rec.get("state") == "active" and rec.get("_dirty"):
             self.enqueue(rec["key"], rec["account"], rec["dialog_id"])
 
-    # --- очередь ---
+
     def enqueue(self, key, account, peer):
         self.queue[key] = {"account": account, "peer": peer}
         while len(self.queue) > self.MAX_QUEUE:
@@ -793,9 +702,9 @@ class BotSync(StreakSyncProvider):
         try:
             self.n += 1
             if self.busy and time.time() - self.busy_ts > self.BUSY_TIMEOUT:
-                self.busy = False                   # ответа так и не было — пробуем снова
+                self.busy = False
             self._process_one()
-            if self.n % 200 == 0:                   # раз в ~5 минут: повторная попытка подключения
+            if self.n % 200 == 0:
                 self.ensure_all()
         except Exception:
             safe_log("sync tick: " + traceback.format_exc())
@@ -809,7 +718,7 @@ class BotSync(StreakSyncProvider):
             account = item["account"]
             st = self.acc(account)
             if not st.get("connected") or not st.get("bot_id"):
-                continue                            # ждём подключения, элемент остаётся в очереди
+                continue
             rec = self.storage.data.get(key)
             if rec is None or rec.get("state") != "active":
                 self.queue.pop(key, None)
@@ -820,21 +729,21 @@ class BotSync(StreakSyncProvider):
             def done(ok, key=key, rev=rev):
                 self.busy = False
                 if not ok:
-                    return                          # останется в очереди, повторим
+                    return
                 cur = self.storage.data.get(key)
                 if cur is not None and int(cur.get("rev", 0)) == rev:
                     self.queue.pop(key, None)
                     cur["_dirty"] = False
                     cur["_sent_rev"] = rev
                     self.storage.put(cur, silent=True)
-                # если за время отправки запись изменилась — новая версия уже стоит в очереди
+
 
             self.busy = True
             self.busy_ts = time.time()
             self._transmit(account, payload, done)
-            return                                  # один запрос за тик
+            return
 
-    # --- транспорт ---
+
     @staticmethod
     def _get_user(mc, uid):
         try:
@@ -843,7 +752,6 @@ class BotSync(StreakSyncProvider):
             return mc.getUser(int(uid))
 
     def inline_query(self, account, bot_id, text, cb):
-        """Отправка данных инлайн-запросом. cb(err): err=None при успехе, вызывается в UI-потоке."""
         TL = "org.telegram.tgnet.TLRPC$"
         MC = find_class("org.telegram.messenger.MessagesController")
         mc = MC.getInstance(account)
@@ -862,7 +770,6 @@ class BotSync(StreakSyncProvider):
             .sendRequest(req, make_request_delegate(cb))
 
     def _transmit(self, account, payload, done):
-        """Отправка боту. done(ok) вызывается один раз."""
         bot_id = int(self.acc(account).get("bot_id") or 0)
         if not bot_id:
             done(False)
@@ -902,9 +809,8 @@ class BotSync(StreakSyncProvider):
             self.inline_until[account] = time.time() + 600
             by_message()
 
-    # --- подключение ---
+
     def resolve_bot(self, account, cb):
-        """Находит числовой id бота по username. cb(id или None) вызывается в UI-потоке."""
         name = BOT_USERNAME.strip().lstrip("@")
         try:
             mc = find_class("org.telegram.messenger.MessagesController").getInstance(account)
@@ -920,7 +826,6 @@ class BotSync(StreakSyncProvider):
             cb(None)
 
     def connect(self, account, interactive=False):
-        """Подключение к боту. interactive=True — по явному согласию пользователя."""
         if not BOT_USERNAME.strip():
             return
         st = self.acc(account)
@@ -928,13 +833,13 @@ class BotSync(StreakSyncProvider):
             st["consented"] = True
             self.save_meta()
         if not st.get("consented"):
-            return                                   # без согласия боту ничего не пишем
+            return
 
         def got(bot_id):
             if not bot_id:
                 self.last_error = "бот @%s не найден" % BOT_USERNAME.lstrip("@")
                 if interactive:
-                    self.open_bot(account)           # пусть пользователь откроет чат с ботом
+                    self.open_bot(account)
                 return
             st["bot_id"] = int(bot_id)
             self.save_meta()
@@ -947,8 +852,6 @@ class BotSync(StreakSyncProvider):
             self.resolve_bot(account, got)
 
     def send_hello(self, account):
-        """hello идёт обычным сообщением: оно же открывает боту право писать пользователю.
-        Бот удаляет это сообщение сразу после обработки."""
         st = self.acc(account)
         bot_id = int(st.get("bot_id") or 0)
         if not bot_id:
@@ -981,7 +884,7 @@ class BotSync(StreakSyncProvider):
         for a in list(self.p.observed_accounts):
             st = self.acc(a)
             if st.get("connected"):
-                if a not in self._pulled:             # раз за сессию: подтянуть свежее и отправить своё
+                if a not in self._pulled:
                     self._pulled.add(a)
                     self.send_hello(a)
                     self.push_all(a)
@@ -990,21 +893,19 @@ class BotSync(StreakSyncProvider):
         self.maybe_prompt()
 
     def maybe_prompt(self):
-        """Один раз предлагаем подключить бота (красивая шторка вместо диалога)."""
         for a in list(self.p.observed_accounts):
             st = self.acc(a)
             if st.get("consented") or st.get("prompted"):
                 continue
             ctx = self.p._activity()
             if ctx is None:
-                return                                # экрана пока нет — спросим позже
+                return
             st["prompted"] = True
             self.save_meta()
             self.p.open_connect_prompt(ctx, a)
             return
 
     def push_all(self, account):
-        """После подключения: отправить всё, что боту ещё не известно."""
         for key, rec in list(self.storage.data.items()):
             if int(rec.get("account", -1)) != account or rec.get("state") != "active":
                 continue
@@ -1014,7 +915,7 @@ class BotSync(StreakSyncProvider):
                 self.enqueue(key, rec["account"], rec["dialog_id"])
             self.storage.put(rec, silent=True)
 
-    # --- входящие ---
+
     def is_bot_dialog(self, account, dialog_id):
         if not BOT_USERNAME.strip():
             return False
@@ -1039,8 +940,6 @@ class BotSync(StreakSyncProvider):
         return False
 
     def handle_incoming(self, account, dialog_id, msgs):
-        """True, если диалог — это бот (сообщения обработаны здесь и в чатах не учитываются).
-        Обработанные служебные сообщения удаляются из чата — следа не остаётся."""
         if not self.is_bot_dialog(account, dialog_id):
             return False
         done_ids = []
@@ -1086,10 +985,9 @@ class BotSync(StreakSyncProvider):
         elif op == "error":
             self.last_error = str(data.get("msg", ""))[:200]
             safe_log("bot error: " + self.last_error)
-        # неизвестные операции игнорируем
+
 
     def apply_remote(self, account, peer, r):
-        """Применяет запись от бота. Побеждает больший (rev, ts); при ничьей остаётся локальная."""
         e = self.p.engine
         rec = self.storage.data.get(self.storage.make_key(account, peer))
         created = rec is None
@@ -1097,13 +995,13 @@ class BotSync(StreakSyncProvider):
             rec = e.new_rec(account, peer, "active")
         rrev, rts = int(r.get("rev", 0)), int(r.get("ts", 0))
         if not created and rec.get("state") == "active":
-            # Порядок записей: (rev, ts, содержимое). Третий пункт нужен, чтобы при совпадении
-            # rev и ts (две правки в одну миллисекунду) обе стороны всё равно выбрали одну и ту же.
+
+
             remote_sig = json.dumps([r.get(f, rec.get(f)) for f in SHARED_FIELDS], ensure_ascii=False)
             local = (int(rec.get("rev", 0)), int(rec.get("_ts", 0)), self.signature(rec))
             remote = (rrev, rts, remote_sig)
             if remote <= local:
-                if remote < local:                    # у нас новее — отправим своё
+                if remote < local:
                     rec["_dirty"] = True
                     self.storage.put(rec, silent=True)
                     self.enqueue(rec["key"], account, peer)
@@ -1113,7 +1011,7 @@ class BotSync(StreakSyncProvider):
                 rec[f] = r[f]
         if rec.get("state") != "active":
             rec["state"] = "active"
-            rec["pending_anim"] = not created         # приглашение превратилось в огонёк — покажем анимацию
+            rec["pending_anim"] = not created
         rec["rev"], rec["_ts"] = rrev, rts
         rec["_sig"] = self.signature(rec)
         rec["_dirty"] = False
@@ -1122,10 +1020,7 @@ class BotSync(StreakSyncProvider):
         self.p._refresh_dialog(account, peer)
 
 
-# ───────────────────────────── Логика серий ─────────────────────────────
-
 class StreakEngine:
-    """Подсчёт серий. Календарные сутки по локальному времени устройства."""
 
     def __init__(self, storage):
         self.s = storage
@@ -1138,20 +1033,19 @@ class StreakEngine:
         return {
             "key": self.s.make_key(account, dialog_id),
             "account": account, "dialog_id": dialog_id,
-            "state": state,                 # pending_out | pending_in | active
+            "state": state,
             "streak": 0, "best": 0,
             "name": DEFAULT_NAME,
             "created": int(time.time()),
-            "last_day": None,               # последние сутки, за которые серия засчитана
-            "flag_day": None,               # сутки, к которым относятся метки ниже
-            "me_ts": 0, "peer_ts": 0,       # метки активности за текущие сутки
+            "last_day": None,
+            "flag_day": None,
+            "me_ts": 0, "peer_ts": 0,
             "glow": True,
-            "color": 0,                     # не используется (скин зависит от длины серии), оставлено для совместимости с ботом
+            "color": 0,
             "pending_anim": False,
         }
 
     def normalize(self, rec):
-        """Сброс суточных меток и обрыв серии при пропуске дня."""
         if rec.get("state") != "active":
             return
         today, changed = self.today(), False
@@ -1176,7 +1070,6 @@ class StreakEngine:
         return rec.get("last_day") == self.today()
 
     def on_message(self, rec, out):
-        """Регистрирует обычное сообщение. True, если серия выросла."""
         if rec.get("state") != "active":
             return False
         self.normalize(rec)
@@ -1220,14 +1113,7 @@ class StreakEngine:
         return int((m - n).total_seconds())
 
 
-# ───────────────────────────── Нижняя шторка ─────────────────────────────
-
 class Sheet:
-    """
-    Нижняя шторка поверх чата.
-    Закрывается плавно: свайпом вниз за полоску сверху, тапом мимо, кнопкой «Назад».
-    Содержимое добавляется в self.body.
-    """
 
     def __init__(self, ctx, handler, on_closed=None):
         self.handler = handler
@@ -1246,28 +1132,28 @@ class Sheet:
 
         self.container = FrameLayout(ctx)
 
-        # затемнение: тап по нему закрывает шторку
+
         self.scrim = View(ctx)
         self.scrim.setBackgroundColor(col(0x99000000))
         self.scrim.setAlpha(0.0)
         self.scrim.setOnClickListener(_Click(lambda v: self.close()))
         self.container.addView(self.scrim, FrameLayout.LayoutParams(-1, -1))
 
-        # сама панель (FrameLayout — чтобы поверх можно было положить шестерёнку)
+
         self.panel = FrameLayout(ctx)
         shape = GradientDrawable()
         shape.setColor(bg)
         r = float(dp(22))
         shape.setCornerRadii(jarray(jfloat)([r, r, r, r, 0.0, 0.0, 0.0, 0.0]))
         self.panel.setBackground(shape)
-        self.panel.setClickable(True)          # тапы по панели не должны уходить в scrim
+        self.panel.setClickable(True)
         self.container.addView(self.panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
         column = LinearLayout(ctx)
         column.setOrientation(LinearLayout.VERTICAL)
         self.panel.addView(column, FrameLayout.LayoutParams(-1, -2))
 
-        # зона-«ручка» (серая полоска сверху) — за неё шторку можно тянуть вниз
+
         zone = FrameLayout(ctx)
         grip = View(ctx)
         grip.setBackground(rounded_bg(0x66808080, 2))
@@ -1286,7 +1172,7 @@ class Sheet:
         w.setLayout(-1, -1)
         w.setGravity(Gravity.BOTTOM)
         try:
-            w.setSoftInputMode(16)      # панель поднимается над клавиатурой
+            w.setSoftInputMode(16)
         except Exception:
             pass
         try:
@@ -1297,12 +1183,11 @@ class Sheet:
         d.setOnDismissListener(_Dismiss(self._on_dismiss))
 
     def add_overlay(self, view, lp):
-        """Положить view поверх содержимого шторки (например, шестерёнку в углу)."""
         self.panel.addView(view, lp)
 
-    # --- показ ---
+
     def show(self):
-        self.panel.setTranslationY(float(screen_h()))     # стартуем за экраном
+        self.panel.setTranslationY(float(screen_h()))
         self.dialog.show()
         self.panel.post(_Run(self._enter))
 
@@ -1313,10 +1198,10 @@ class Sheet:
             .setInterpolator(DecelerateInterpolator(1.4)).start()
         self.scrim.animate().alpha(1.0).setDuration(300).start()
 
-    # --- жесты ---
+
     def _on_touch(self, v, ev):
         a = int(ev.getActionMasked())
-        if a == 0:                                         # DOWN
+        if a == 0:
             self.panel.animate().cancel()
             self.scrim.animate().cancel()
             if self.vt is not None:
@@ -1332,13 +1217,13 @@ class Sheet:
         if self.vt is None:
             return False
         self.vt.addMovement(ev)
-        if a == 2:                                         # MOVE
+        if a == 2:
             ty = max(0.0, self.start_ty + float(ev.getRawY()) - self.down_y)
             self.panel.setTranslationY(ty)
             h = max(1, int(self.panel.getHeight()))
             self.scrim.setAlpha(max(0.0, 1.0 - ty / h))
             return True
-        if a in (1, 3):                                    # UP / CANCEL
+        if a in (1, 3):
             self.vt.computeCurrentVelocity(1000)
             vy = float(self.vt.getYVelocity())
             try:
@@ -1360,9 +1245,8 @@ class Sheet:
             .setInterpolator(DecelerateInterpolator()).start()
         self.scrim.animate().alpha(1.0).setDuration(200).start()
 
-    # --- закрытие ---
+
     def close(self, vy=0.0):
-        """Плавное закрытие."""
         if self.closing or not self.alive:
             return
         self.closing = True
@@ -1380,7 +1264,6 @@ class Sheet:
             self._on_dismiss()
 
     def dismiss_now(self):
-        """Мгновенное закрытие (при уничтожении экрана)."""
         try:
             self.dialog.dismiss()
         except Exception:
@@ -1406,10 +1289,7 @@ class Sheet:
                 safe_log(traceback.format_exc())
 
 
-# ───────────────────────────── Виджет в шапке ─────────────────────────────
-
 class FlameWidget:
-    """Огонёк 🔥 + число (по умолчанию без капсулы) или «Принять» для входящего приглашения."""
 
     def __init__(self, ctx, on_click):
         self.level = None
@@ -1487,14 +1367,13 @@ class FlameWidget:
         self.cap.setVisibility(View.VISIBLE if style == 1 else View.GONE)
         self._paint(L)
         self.level = level
-        # Лёгкая пульсация только для «легендарного» уровня
+
         if level in PULSE_LEVELS and glow and opts.get("pulse", True):
             self.start_pulse(level, L["stroke"])
         else:
             self.stop_pulse()
 
     def update_invite(self, opts=None):
-        """Режим входящего приглашения: золотая плашка «Принять» (всегда с капсулой, чтобы была заметна)."""
         opts = opts or {}
         self.apply_size(opts.get("size", 1))
         self.set_capsule(True)
@@ -1529,7 +1408,7 @@ class FlameWidget:
         anim.start()
         self.pulse = anim
         self.pulse_key = key
-        if key == "rainbow":                      # оттенок плавно ходит по кругу
+        if key == "rainbow":
             hue_anim = ValueAnimator.ofFloat(jarray(jfloat)([0.0, 360.0]))
             hue_anim.setDuration(5000)
             hue_anim.setRepeatCount(ValueAnimator.INFINITE)
@@ -1537,7 +1416,7 @@ class FlameWidget:
             last = [-1]
 
             def hue_tick(h):
-                step = int(h) // 6                # перерисовываем фильтр раз в 6°, а не каждый кадр
+                step = int(h) // 6
                 if step != last[0]:
                     last[0] = step
                     self.icon.setColorFilter(flame_filter(float(step * 6), 1.25))
@@ -1571,10 +1450,7 @@ class FlameWidget:
             pass
 
 
-# ───────────────────── Привязка UI к конкретному ChatActivity ─────────────────────
-
 class Att:
-    """Всё UI-состояние одного открытого личного чата. Полностью очищается в destroy()."""
 
     def __init__(self, plugin, fragment, account, dialog_id):
         self.p = plugin
@@ -1594,7 +1470,7 @@ class Att:
         self.tick_run = _Run(self._tick)
         self.handler.postDelayed(self.tick_run, 500)
 
-    # --- доступ к данным ---
+
     def rec(self):
         return self.p.storage.get(self.account, self.dialog_id)
 
@@ -1608,10 +1484,9 @@ class Att:
         return self.fragment.getParentActivity()
 
     def eff_level(self, rec):
-        """Скин зависит только от длины серии (и от «ждём»)."""
         return self.p.engine.level(rec)
 
-    # --- обновление ---
+
     @guarded
     def refresh(self):
         if not self.alive:
@@ -1643,7 +1518,6 @@ class Att:
             self._remove_widget()
 
     def _warn_if_needed(self, rec):
-        """Одноразовое предупреждение при открытии чата: серия может сгореть."""
         if self.warned or not self.p.get_setting("warn_end", True):
             return
         self.warned = True
@@ -1655,7 +1529,6 @@ class Att:
                                          % (sec // 3600, sec % 3600 // 60))
 
     def _tick(self):
-        """Раз в 500 мс: страховка привязки к кадрам, раз в минуту — проверка смены суток."""
         if not self.alive:
             return
         try:
@@ -1669,7 +1542,7 @@ class Att:
         if self.alive:
             self.handler.postDelayed(self.tick_run, 500)
 
-    # --- виджет ---
+
     def _on_widget_click(self):
         rec = self.rec()
         if rec is None:
@@ -1687,8 +1560,8 @@ class Att:
         if bar is None or ctx is None:
             return
         self.widget = FlameWidget(ctx, self._on_widget_click)
-        # Реальная позиция вычисляется в _sync_widget по плашке с именем,
-        # поэтому здесь достаточно просто добавить виджет в ActionBar.
+
+
         opts = self.p.widget_opts()
         lp = FrameLayout.LayoutParams(-2, dp(SIZES[opts["size"]]["h"]), Gravity.START | Gravity.TOP)
         bar.addView(self.widget.root, lp)
@@ -1711,7 +1584,6 @@ class Att:
             pass
 
     def _hook_predraw(self):
-        """Подписка на каждый кадр: виджет следует за плашкой без скачков."""
         bar = self.bar()
         if bar is None or self.widget is None:
             return
@@ -1738,7 +1610,6 @@ class Att:
 
     @staticmethod
     def _text_right(view):
-        """Правый край текста (в координатах экрана) у заголовка/статуса, либо None."""
         if view is None:
             return None
         try:
@@ -1762,7 +1633,7 @@ class Att:
             except Exception:
                 tw = w
         try:
-            tw += int(view.getSideDrawablesSize())      # значки рядом с именем (mute, статус)
+            tw += int(view.getSideDrawablesSize())
         except Exception:
             pass
         if tw <= 0:
@@ -1787,12 +1658,6 @@ class Att:
         return res
 
     def _center_y(self, av):
-        """
-        Центр плашки с именем по вертикали (координаты экрана).
-        avatarContainer растянут на всю высоту ActionBar вместе со строкой статуса,
-        поэтому его центр выше плашки. Ориентируемся на круг аватарки, а если его
-        нет — на блок «имя + статус».
-        """
         loc = jarray(jint)(2)
         try:
             img = None
@@ -1820,10 +1685,6 @@ class Att:
         return loc[1] + int(av.getHeight()) / 2.0
 
     def _sync_widget(self):
-        """
-        Ставит виджет внутри плашки с именем, сразу после текста (имя / статус),
-        по центру плашки по вертикали. Если текст длинный — прижимается к правому краю плашки.
-        """
         w = self.widget
         if w is None or not self.alive:
             return
@@ -1832,7 +1693,7 @@ class Att:
         if bar is None or av is None:
             return
 
-        # Прячем при выделении сообщений / поиске / когда плашка скрыта
+
         hidden = False
         try:
             hidden = bool(bar.isActionModeShowing()) or bool(bar.isSearchFieldVisible())
@@ -1854,34 +1715,34 @@ class Att:
         al = jarray(jint)(2)
         w.root.getLocationOnScreen(wl)
         av.getLocationOnScreen(al)
-        # позиция, в которой виджет оказался бы без смещения
+
         cur_x, cur_y = float(w.root.getTranslationX()), float(w.root.getTranslationY())
         base_x = wl[0] - cur_x
         base_y = wl[1] - cur_y
 
-        limit = al[0] + int(av.getWidth()) - ww - dp(self.p.edge_dp())   # правый предел внутри плашки
+        limit = al[0] + int(av.getWidth()) - ww - dp(self.p.edge_dp())
         rights = []
         for v in self._label_views(av):
             r = self._text_right(v)
             if r is not None:
                 rights.append(r)
-        left = limit                                             # в конце строки плашки
+        left = limit
 
         tx = left - base_x
         ty = self._center_y(av) - wh / 2.0 - base_y
 
         if not getattr(self, "placed", False):
-            nx, ny = tx, ty                                      # первое размещение — сразу на место
+            nx, ny = tx, ty
             self.placed = True
         else:
-            nx = tx if abs(tx - cur_x) < 1.0 else cur_x + (tx - cur_x) * 0.35   # плавно при смене статуса
+            nx = tx if abs(tx - cur_x) < 1.0 else cur_x + (tx - cur_x) * 0.35
             ny = ty
         if abs(nx - cur_x) > 0.1:
             w.root.setTranslationX(float(nx))
         if abs(ny - cur_y) > 0.1:
             w.root.setTranslationY(float(ny))
 
-    # --- полноэкранная анимация (только при зажжении) ---
+
     @guarded
     def play_ignite(self, streak):
         if self.overlay is not None:
@@ -1895,11 +1756,11 @@ class Att:
             return
         if self.p.get_setting("haptic", True):
             try:
-                if not decor.performHapticFeedback(16):    # CONFIRM
+                if not decor.performHapticFeedback(16):
                     decor.performHapticFeedback(0)
             except Exception:
                 pass
-        if self.widget is not None:                 # виджет «приземлится» в конце
+        if self.widget is not None:
             self.widget.root.animate().cancel()
             self.widget.root.setAlpha(0.0)
 
@@ -1913,7 +1774,7 @@ class Att:
         FLAME = dp(150)
         OFFSET = -dp(30)
 
-        # Свечение (радиальный градиент)
+
         glow = View(act)
         g = GradientDrawable()
         g.setShape(GradientDrawable.OVAL)
@@ -1925,7 +1786,7 @@ class Att:
         glow.setTranslationY(float(OFFSET))
         glow.setAlpha(0.0)
 
-        # Искры
+
         sparks = []
         for _ in range(18 if self.p.get_setting("anim_sparks", True) else 0):
             s = View(act)
@@ -1939,7 +1800,7 @@ class Att:
             s.setAlpha(0.0)
             sparks.append(s)
 
-        # Сам огонёк
+
         flame = ImageView(act)
         flame.setImageBitmap(flame_bitmap(dp(300)))
         ov.addView(flame, FrameLayout.LayoutParams(FLAME, FLAME, Gravity.CENTER))
@@ -1948,7 +1809,7 @@ class Att:
         flame.setScaleY(0.2)
         flame.setAlpha(0.0)
 
-        # Подпись
+
         box = LinearLayout(act)
         box.setOrientation(LinearLayout.VERTICAL)
         box.setGravity(Gravity.CENTER_HORIZONTAL)
@@ -1964,13 +1825,13 @@ class Att:
 
         decor.addView(ov, FrameLayout.LayoutParams(-1, -1))
 
-        # t=0: затемнение, появление огонька с перелётом (overshoot)
+
         ov.animate().alpha(1.0).setDuration(350).start()
         glow.animate().alpha(1.0).setDuration(600).start()
         flame.animate().alpha(1.0).scaleX(1.0).scaleY(1.0).setDuration(650) \
             .setInterpolator(OvershootInterpolator(1.6)).start()
 
-        # Искры разлетаются
+
         for s in sparks:
             ang = random.random() * math.tau
             r = dp(random.randint(80, 190))
@@ -1980,11 +1841,11 @@ class Att:
                 .translationY(float(OFFSET + math.sin(ang) * r)) \
                 .alpha(0.0).withStartAction(_Run(lambda v=s: v.setAlpha(1.0))).start()
 
-        # Подпись
+
         box.animate().setStartDelay(450).alpha(1.0).translationY(float(dp(120))) \
             .setDuration(400).setInterpolator(DecelerateInterpolator()).start()
 
-        # Мерцание
+
         fl = ValueAnimator.ofFloat(jarray(jfloat)([0.0, 1.0]))
         fl.setDuration(380)
         fl.setRepeatCount(ValueAnimator.INFINITE)
@@ -1993,7 +1854,7 @@ class Att:
         def flick(t):
             if self.overlay is None:
                 return
-            if flame.getTag() is None:        # пока не начался перелёт в шапку
+            if flame.getTag() is None:
                 k = 1.0 + 0.05 * t
                 flame.setScaleX(k)
                 flame.setScaleY(k)
@@ -2002,7 +1863,7 @@ class Att:
         self.handler.postDelayed(_Run(fl.start), 700)
         self._flicker = fl
 
-        # t≈1.7с: перелёт в виджет, затем завершение
+
         def fly():
             if self.overlay is None:
                 return
@@ -2042,14 +1903,14 @@ class Att:
                     parent.removeView(ov)
             except Exception:
                 pass
-        if self.widget is not None:        # «приземление» виджета с лёгким pop
+        if self.widget is not None:
             r = self.widget.root
             r.setScaleX(0.6)
             r.setScaleY(0.6)
             r.animate().alpha(1.0).scaleX(1.0).scaleY(1.0).setDuration(260) \
                 .setInterpolator(OvershootInterpolator(2.0)).start()
 
-    # --- шторка: приглашение ---
+
     @guarded
     def open_invite(self):
         rec = self.rec()
@@ -2085,7 +1946,7 @@ class Att:
 
         def accept():
             sh.close()
-            # даём шторке уехать, чтобы анимация зажжения была видна целиком
+
             self.handler.postDelayed(_Run(lambda: self.p.accept_invite(a, dlg)), 250)
 
         def decline():
@@ -2101,7 +1962,7 @@ class Att:
     def _sheet_closed(self):
         self.sheet = None
 
-    # --- шторка: информация и управление ---
+
     @guarded
     def open_info(self):
         rec = self.rec()
@@ -2119,7 +1980,7 @@ class Att:
         body = sh.body
         state = {"page": "main", "fill": None}
 
-        # Маленькая серая шестерёнка в правом верхнем углу — открывает настройки огонька
+
         gear = ImageView(ctx)
         gear.setImageBitmap(gear_bitmap(dp(60), 0xFF8E8E93))
         gear.setPadding(dp(5), dp(5), dp(5), dp(5))
@@ -2139,7 +2000,7 @@ class Att:
             except Exception:
                 pass
 
-        # ── Главная страница: название, большой огонёк, число, дата, меню ──
+
         def show_main():
             state["page"] = "main"
             clear(True)
@@ -2179,19 +2040,13 @@ class Att:
             rlp.setMargins(0, dp(4), 0, dp(6))
             body.addView(row, rlp)
 
-            hint = make_tv(ctx, next_skin_hint(rec["streak"]), 13, sub)
-            hint.setGravity(Gravity.CENTER)
-            hlp = LinearLayout.LayoutParams(-1, -2)
-            hlp.setMargins(0, 0, 0, dp(10))
-            body.addView(hint, hlp)
-
             menu_row(ctx, body, "✏️", "Переименовать", rec["name"], show_rename,
                      txt, sub, tint=0xFF42A5F5)
             menu_row(ctx, body, "☁️", "Бот и синхронизация",
                      self.p.sync.short_status(self.account), show_bot,
                      txt, sub, tint=0xFF7E57C2)
 
-        # ── Переименование ──
+
         def show_rename():
             state["page"] = "rename"
             clear(False)
@@ -2228,13 +2083,13 @@ class Att:
             et.requestFocus()
             self.handler.postDelayed(_Run(lambda: AndroidUtilities.showKeyboard(et)), 250)
 
-        # ── Бот и синхронизация ──
+
         def show_bot():
             state["page"] = "bot"
             clear(False)
             self.p.build_bot_page(ctx, body, self.account, txt, sub, show_main, sh, show_bot)
 
-        # ── Настройки огонька (шестерёнка) ──
+
         def show_settings():
             state["page"] = "settings"
             clear(False)
@@ -2290,7 +2145,7 @@ class Att:
 
         show_main()
 
-        # Тикающий таймер до конца суток (работает на странице настроек)
+
         def loop():
             if not sh.alive or self.sheet is not sh:
                 return
@@ -2303,7 +2158,7 @@ class Att:
         sh.show()
         self.handler.postDelayed(_Run(loop), 1000)
 
-    # --- очистка ---
+
     def destroy(self):
         self.alive = False
         try:
@@ -2321,8 +2176,6 @@ class Att:
         self._remove_widget()
         self.fragment = None
 
-
-# ───────────────────────────── Хуки ─────────────────────────────
 
 class _ChatHook(MethodHook):
     def __init__(self, plugin, kind):
@@ -2366,7 +2219,6 @@ NCDelegate = jclass("org.telegram.messenger.NotificationCenter$NotificationCente
 
 
 class _NCObserver(dynamic_proxy(NCDelegate)):
-    """Слушает didReceiveNewMessages: ловит и входящие, и исходящие сообщения."""
 
     def __init__(self, plugin, event_id):
         super().__init__()
@@ -2377,7 +2229,7 @@ class _NCObserver(dynamic_proxy(NCDelegate)):
         try:
             if id != self.event_id:
                 return
-            if len(args) > 2 and bool(args[2]):      # запланированные — пропускаем
+            if len(args) > 2 and bool(args[2]):
                 return
             dialog_id = int(args[0])
             msgs = args[1]
@@ -2387,11 +2239,9 @@ class _NCObserver(dynamic_proxy(NCDelegate)):
             safe_log(traceback.format_exc())
 
 
-# ───────────────────────────── Плагин ─────────────────────────────
-
 class ChatStreaksPlugin(BasePlugin):
 
-    # --- жизненный цикл ---
+
     def on_plugin_load(self):
         self.atts = {}
         self.rh = None
@@ -2403,10 +2253,10 @@ class ChatStreaksPlugin(BasePlugin):
             base = str(ApplicationLoader.applicationContext.getFilesDir().getAbsolutePath())
         except Exception:
             base = "/data/local/tmp"
-        # Хранилище + провайдер синхронизации (сюда подключится бот в следующей версии)
+
         self.storage = StreakStorage(os.path.join(base, "chat_streaks.json"), LocalOnlySync())
         self.engine = StreakEngine(self.storage)
-        # Бот-хранилище: подключаем как провайдер синхронизации
+
         self.sync = BotSync(self, os.path.join(base, "chat_streaks_sync.json"))
         self.sync.attach(self.storage)
 
@@ -2451,19 +2301,17 @@ class ChatStreaksPlugin(BasePlugin):
                 pass
         self.atts = {}
 
-    # --- настройки плагина ---
+
     def create_settings(self):
         return [
             Header(text="Основное"),
             Switch(key="enabled", text="Плагин включён", default=True,
-                   subtext="Выключение скрывает виджеты и останавливает подсчёт",
                    on_change=lambda v: self._refresh_all()),
             Text(text="📋 Меню Огонька: бот, обновления, о плагине",
                  on_click=lambda v: run_on_ui_thread(self.open_plugin_menu)),
 
             Header(text="Бот и синхронизация"),
-            Switch(key="bot_sync", text="Синхронизация через бота", default=True,
-                   subtext="Серия, рекорд и название общие у вас с собеседником"),
+            Switch(key="bot_sync", text="Синхронизация через бота", default=True),
 
             Header(text="Внешний вид виджета"),
             Selector(key="style", text="Стиль виджета в шапке", default=0,
@@ -2478,24 +2326,20 @@ class ChatStreaksPlugin(BasePlugin):
             Switch(key="widget_capsule", text="Фон-капсула под огонёк", default=False,
                    on_change=lambda v: self._refresh_all()),
             Switch(key="widget_pulse", text="Пульсация огонька", default=True,
-                   subtext="Фиолетовый уровень и приглашение «Принять»",
                    on_change=lambda v: self._refresh_all()),
 
             Header(text="Анимация зажжения"),
-            Switch(key="show_anim", text="Показывать анимацию", default=True,
-                   subtext="Один раз — в момент создания огонька"),
+            Switch(key="show_anim", text="Показывать анимацию", default=True),
             Switch(key="anim_sparks", text="Искры", default=True),
             Selector(key="anim_speed", text="Скорость анимации", default=1,
                      items=["Быстро", "Обычно", "Медленно"]),
             Switch(key="haptic", text="Вибрация при зажжении", default=True),
 
             Header(text="Обновления"),
-            Switch(key="auto_update", text="Предлагать обновление при входе", default=True,
-                   subtext="При запуске Telegram плагин проверяет, нет ли новой версии"),
+            Switch(key="auto_update", text="Предлагать обновление при входе", default=True),
 
             Header(text="Напоминания"),
-            Switch(key="warn_end", text="Предупреждать об угрозе серии", default=True,
-                   subtext="При открытии чата, если до конца суток меньше 4 часов, а серия ещё не засчитана"),
+            Switch(key="warn_end", text="Предупреждать об угрозе серии", default=True),
         ]
 
     def is_on(self):
@@ -2524,7 +2368,7 @@ class ChatStreaksPlugin(BasePlugin):
     def anim_factor(self):
         return ANIM_FACTORS[self._idx("anim_speed", 1, len(ANIM_FACTORS))]
 
-    # --- бот: действия ---
+
     def current_account(self):
         try:
             return int(get_last_fragment().getCurrentAccount())
@@ -2560,7 +2404,7 @@ class ChatStreaksPlugin(BasePlugin):
             self.sync.connect(a, interactive=False)
             BulletinHelper.show_info("Подключаюсь к боту…")
 
-    # --- без следа: удаление служебных сообщений бота из чата ---
+
     def schedule_delete(self, account, dialog_id, ids):
         if self.rh is None:
             return
@@ -2582,9 +2426,7 @@ class ChatStreaksPlugin(BasePlugin):
                 res.add(Int(i))
             return res
 
-        # Сигнатура deleteMessages отличается между версиями клиента — пробуем несколько.
-        # (list, randoms, encChat, dialogId, topicId, forAll, mode[, cacheOnly]) — актуальная;
-        # forAll=False: сообщение удаляется только у нас, у бота остаётся.
+
         attempts = [
             ("deleteMessages/7", lambda: mc.deleteMessages(lst(), None, None, did, 0, False, 0)),
             ("deleteMessages/8", lambda: mc.deleteMessages(lst(), None, None, did, 0, False, 0, False)),
@@ -2599,9 +2441,8 @@ class ChatStreaksPlugin(BasePlugin):
             except Exception:
                 safe_log("delete via %s failed: %s" % (name, traceback.format_exc()))
 
-    # --- красивое меню ---
+
     def build_bot_page(self, ctx, body, account, txt, sub, on_back, sh, refresh):
-        """Страница «Бот и синхронизация». Используется и в окне огонька, и в меню плагина."""
         page_header(ctx, body, "Бот и синхронизация", on_back, txt)
         icon, title, subtitle, tint = self.sync.status_info(account)
         menu_row(ctx, body, icon, title, subtitle, None, txt, sub, tint=tint)
@@ -2629,7 +2470,6 @@ class ChatStreaksPlugin(BasePlugin):
 
     @guarded
     def open_plugin_menu(self):
-        """Меню плагина (шторка): бот, обновления, о плагине."""
         if self.menu_sheet is not None:
             return
         ctx = self._activity()
@@ -2709,7 +2549,6 @@ class ChatStreaksPlugin(BasePlugin):
 
     @guarded
     def open_connect_prompt(self, ctx, account):
-        """Одноразовое предложение подключить бота — шторка в общем стиле."""
         txt, sub = ui_colors()
         sh = Sheet(ctx, Handler(Looper.getMainLooper()))
         body = sh.body
@@ -2742,7 +2581,7 @@ class ChatStreaksPlugin(BasePlugin):
         sheet_button(ctx, body, "Позже", sub, lambda: sh.close())
         sh.show()
 
-    # --- диалоги и обновления ---
+
     @staticmethod
     def _activity():
         frag = get_last_fragment()
@@ -2769,9 +2608,8 @@ class ChatStreaksPlugin(BasePlugin):
         except Exception:
             safe_log("open_url: " + traceback.format_exc())
 
-    # --- окно обновления в стиле плагина ---
+
     def _update_sheet(self, emoji, title, text, notes=None, primary=None, on_primary=None, on_skip=None):
-        """Шторка вместо системного белого диалога. on_primary(sh, button) вызывается по нажатию главной кнопки."""
         ctx = self._activity()
         if ctx is None:
             return
@@ -2858,21 +2696,20 @@ class ChatStreaksPlugin(BasePlugin):
         threading.Thread(target=work, daemon=True).start()
 
     def _open_install_dialog(self, path):
-        """Штатное окно установки exteraGram. Возвращает None при успехе или текст ошибки."""
         errors = []
         try:
             frag = get_last_fragment()
             ctrl = find_class("com.exteragram.messenger.plugins.PluginsController").getInstance()
         except Exception as ex:
             return "контроллер: " + str(ex)[:100]
-        # 1. прямой вызов
+
         try:
             ctrl.showInstallDialog(frag, path, True)
             return None
         except Exception as ex:
             errors.append("прямой: " + str(ex)[:100])
             safe_log("showInstallDialog direct: " + traceback.format_exc())
-        # 2. рефлексия: перебираем все перегрузки с таким именем
+
         try:
             Obj = jclass("java.lang.Object")
             Bool = jclass("java.lang.Boolean")
@@ -2911,8 +2748,6 @@ class ChatStreaksPlugin(BasePlugin):
         return " | ".join(errors)[:260]
 
     def _deliver_update(self, path, ver, link):
-        """Открывает штатное окно установки exteraGram (как у любого .plugin).
-        Если не вышло — показывает причину и отправляет файл в «Избранное»: нажатие на него откроет то же окно."""
         err = self._open_install_dialog(path)
         if err is None:
             safe_log("install dialog opened for " + path)
@@ -2946,7 +2781,6 @@ class ChatStreaksPlugin(BasePlugin):
         BulletinHelper.show_info("Версия %s больше не будет предлагаться" % ver)
 
     def _auto_update_check(self):
-        """При запуске клиента: подождать, пока появится экран, и тихо проверить обновления."""
         if not self.get_setting("auto_update", True):
             return
         h = Handler(Looper.getMainLooper())
@@ -2963,7 +2797,6 @@ class ChatStreaksPlugin(BasePlugin):
         h.postDelayed(_Run(lambda: attempt(0)), 4000)
 
     def _check_updates(self, silent=False):
-        """silent=True — проверка при входе: молчит, если обновлений нет или сеть недоступна."""
         url = UPDATE_URL.strip()
         if not url:
             if silent:
@@ -2985,7 +2818,7 @@ class ChatStreaksPlugin(BasePlugin):
                 link = str(data.get("url", ""))
                 if parse_version(ver) > parse_version(__version__):
                     if silent and str(self.get_setting("skip_ver", "") or "") == ver:
-                        return                              # эту версию пользователь пропустил
+                        return
                     title = "Доступна версия %s" % ver
                     sub = "У вас установлена %s" % __version__
                     if link:
@@ -3007,7 +2840,7 @@ class ChatStreaksPlugin(BasePlugin):
 
         threading.Thread(target=work, daemon=True).start()
 
-    # --- меню действий чата ---
+
     def _install_menu(self):
         for mtype in ("CHAT_ACTION_MENU", "PROFILE_ACTION_MENU"):
             try:
@@ -3051,7 +2884,7 @@ class ChatStreaksPlugin(BasePlugin):
 
         rec = self.storage.get(account, dialog_id)
         att = self.atts.get(fid(frag)) if frag is not None else None
-        if rec and rec["state"] == "active":          # уже горит — открываем окно управления
+        if rec and rec["state"] == "active":
             if att:
                 att.open_info()
             return
@@ -3070,11 +2903,10 @@ class ChatStreaksPlugin(BasePlugin):
         self.storage.put(self.engine.new_rec(account, dialog_id, "pending_out"))
         BulletinHelper.show_success("Приглашение отправлено 🔥")
 
-    # --- отправка сообщений ---
+
     _last_send_error = ""
 
     def _send(self, account, dialog_id, text):
-        """Пробует несколько способов отправки. True — если хоть один не упал."""
         SMH = jclass("org.telegram.messenger.SendMessagesHelper")
         Params = jclass("org.telegram.messenger.SendMessagesHelper$SendMessageParams")
         helper = SMH.getInstance(account)
@@ -3102,7 +2934,7 @@ class ChatStreaksPlugin(BasePlugin):
         self._last_send_error = " | ".join(errors)
         return False
 
-    # --- действия над серией ---
+
     @guarded
     def accept_invite(self, account, dialog_id):
         rec = self.storage.get(account, dialog_id)
@@ -3117,7 +2949,7 @@ class ChatStreaksPlugin(BasePlugin):
         self.storage.delete(account, dialog_id)
         self._refresh_dialog(account, dialog_id)
 
-    # --- наблюдатель сообщений ---
+
     def _install_observer(self):
         try:
             NC = find_class("org.telegram.messenger.NotificationCenter")
@@ -3134,7 +2966,7 @@ class ChatStreaksPlugin(BasePlugin):
     def on_new_messages(self, account, dialog_id, msgs):
         if not self.is_on() or dialog_id <= 0:
             return
-        if self.sync.handle_incoming(account, dialog_id, msgs):   # служебные сообщения бота
+        if self.sync.handle_incoming(account, dialog_id, msgs):
             return
         touched = False
         for m in msgs:
@@ -3147,7 +2979,7 @@ class ChatStreaksPlugin(BasePlugin):
 
             if INVITE_TAG in text:
                 if not out:
-                    if rec and rec["state"] == "pending_out":   # встречные приглашения
+                    if rec and rec["state"] == "pending_out":
                         self._send(account, dialog_id, ACCEPT_TEXT)
                         self.engine.activate(rec)
                     elif rec is None or rec["state"] != "active":
@@ -3160,15 +2992,15 @@ class ChatStreaksPlugin(BasePlugin):
                     touched = True
                 continue
             if RESET_TAG in text:
-                continue            # маркер старых версий: удаления больше нет, игнорируем
-            # Обычное сообщение
+                continue
+
             if rec and rec["state"] == "active":
                 self.engine.on_message(rec, out)
                 touched = True
         if touched:
             self._refresh_dialog(account, dialog_id)
 
-    # --- подключение UI к открытым чатам (опрос вместо хуков) ---
+
     def _start_reconcile(self):
         self.rh = Handler(Looper.getMainLooper())
         self.rrun = _Run(self._reconcile)
@@ -3202,14 +3034,14 @@ class ChatStreaksPlugin(BasePlugin):
             return False
 
     def _reconcile_inner(self):
-        # 1. Снимаем UI с закрытых чатов (полная очистка view)
+
         for k, att in list(self.atts.items()):
             if self._is_dead(att.fragment):
                 self.atts.pop(k, None)
                 att.destroy()
         if not self.is_on():
             return
-        # 2. Подключаемся к верхнему экрану, если это личный чат
+
         frag = get_last_fragment()
         if frag is None or fid(frag) in self.atts:
             return
